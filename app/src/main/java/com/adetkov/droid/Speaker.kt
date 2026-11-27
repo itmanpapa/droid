@@ -8,14 +8,21 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import java.util.concurrent.Executors
 
-/** Reads answers aloud with Pocket TTS on the phone, a sentence at a time so speech starts quickly. Main thread only. */
+/**
+ * Reads answers aloud with Pocket TTS on the phone, a sentence at a time so speech starts quickly. Pocket TTS speaks
+ * English only, so a Russian or German answer goes to Android's own text-to-speech engine instead (on a phone without
+ * Google, e.g. RHVoice from F-Droid). Main thread only.
+ */
 class Speaker(private val ctx: Context, private val speech: Speech) {
     /** Key of the text currently being spoken, if any. */
     var speakingKey by mutableStateOf<String?>(null)
@@ -30,9 +37,10 @@ class Speaker(private val ctx: Context, private val speech: Speech) {
     /** Speaks [markdown] under [key], in place of anything being spoken (a newer answer of the same chat, say). */
     fun speak(key: String, markdown: String) {
         stop()
-        if (!speech.installed) { Toast.makeText(ctx, "Voice isn't set up: Settings → Setup", Toast.LENGTH_SHORT).show(); return }
         val text = stripMarkdown(markdown, spoken = true)
         if (text.isBlank()) return
+        foreignLocale(text)?.let { systemSpeak(key, text, it); return }
+        if (!speech.installed) { Toast.makeText(ctx, "Voice isn't set up: Settings → Setup", Toast.LENGTH_SHORT).show(); return }
         speakingKey = key
         val j = Job(key, text)
         job = j
@@ -48,10 +56,56 @@ class Speaker(private val ctx: Context, private val speech: Speech) {
     fun stop() {
         job?.cancel()
         job = null
+        ttsPending = null
+        tts?.stop()
         speakingKey = null
     }
 
-    fun shutdown() { stop(); worker.shutdown() }
+    fun shutdown() { stop(); worker.shutdown(); tts?.shutdown(); tts = null; ttsReady = false }
+
+    // Android's text-to-speech, for what Pocket TTS can't say (see [foreignLocale]).
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsPending: (() -> Unit)? = null
+    private val ttsDone = object : UtteranceProgressListener() {
+        private fun done(id: String?) { main.post { if (speakingKey == id) speakingKey = null } }
+        override fun onStart(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) = done(utteranceId)
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) = done(utteranceId)
+        override fun onError(utteranceId: String?, errorCode: Int) = done(utteranceId)
+    }
+
+    private fun systemSpeak(key: String, text: String, locale: Locale) {
+        speakingKey = key
+        val go: () -> Unit = go@{
+            val t = tts ?: return@go
+            val r = t.setLanguage(locale)
+            if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                Toast.makeText(ctx, "No ${locale.getDisplayLanguage(Locale.ENGLISH)} voice: install a text-to-speech engine (e.g. RHVoice)", Toast.LENGTH_LONG).show()
+                if (speakingKey == key) speakingKey = null
+                return@go
+            }
+            t.setAudioAttributes(attrs)
+            if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, key) != TextToSpeech.SUCCESS && speakingKey == key) speakingKey = null
+        }
+        if (tts != null && ttsReady) { go(); return }
+        ttsPending = go
+        if (tts == null) tts = TextToSpeech(ctx) { status ->
+            main.post {
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    tts?.setOnUtteranceProgressListener(ttsDone)
+                    ttsPending?.invoke()
+                } else {
+                    Toast.makeText(ctx, "Android's text-to-speech isn't available", Toast.LENGTH_SHORT).show()
+                    tts?.shutdown(); tts = null
+                    speakingKey = null
+                }
+                ttsPending = null
+            }
+        }
+    }
 
     private inner class Job(private val key: String, private val text: String) {
         @Volatile private var cancelled = false
@@ -105,6 +159,14 @@ class Speaker(private val ctx: Context, private val speech: Speech) {
             .build()
             .apply { startThresholdInFrames = rate / 5 }  // by default playback waits until that whole buffer is full
     }
+}
+
+/** The language of [text] when Pocket TTS (English only) can't say it: Russian or German; null for English. */
+internal fun foreignLocale(text: String): Locale? {
+    if (Regex("[\\u0400-\\u04FF]").containsMatchIn(text)) return Locale.forLanguageTag("ru")
+    if (Regex("[äöüÄÖÜß]").containsMatchIn(text)) return Locale.GERMAN
+    val german = Regex("(?i)\\b(und|ich|nicht|ist|der|die|das|mit|für|auf|ein|eine|heute|morgen|bitte|danke)\\b").findAll(text).count()
+    return if (german >= 2) Locale.GERMAN else null
 }
 
 /**

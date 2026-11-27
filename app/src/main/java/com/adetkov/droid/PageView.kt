@@ -173,7 +173,17 @@ private const val TAP_GRACE = 15_000L
  * so a script from the web never gets `droid`, whose run is a shell in the agent's Linux. Everything else (pictures,
  * styles, fetch, frames) loads from anywhere.
  */
-private const val PAGE_CSP = "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'none'"
+private const val PAGE_CSP = "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'none'; " +
+    // This build: a page's script can't send what it shows anywhere (fetch, XHR, WebSocket, beacons, forms), nor embed
+    // other sites. Pictures and links still work.
+    "connect-src 'self'; frame-src 'none'; form-action 'none'; base-uri 'none'"
+
+/**
+ * Whether a page's `droid.run` may run shell commands. Off in this build: a page can show text from an email or a web
+ * page, and if that text ever got in unescaped, its script could run any command at the owner's next tap. Pages use
+ * `droid.send` instead, which goes through the agent.
+ */
+private const val PAGE_RUN = false
 
 /**
  * A page in a WebView, at its own https origin (see [pageOrigin]), served by the app: the document, Droid's script
@@ -322,6 +332,7 @@ class PageWebView(ctx: Context, val origin: String) : WebView(ctx) {
             "close" -> { a?.close(); answer() }
             "send", "run", "screen", "open" -> when {
                 a == null -> answer(error = "Not available here")
+                op == "run" && !PAGE_RUN -> answer(error = "droid.run is off in this build: use droid.send")
                 !byTap() -> answer(error = "droid.$op works from the owner's tap")
                 op != "open" && !a.live -> answer(error = "This page was answered already")
                 op == "send" -> {

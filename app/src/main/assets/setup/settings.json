@@ -1,6 +1,7 @@
 {
   "permissions": {
-    "allow": ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch"]
+    "allow": ["Bash", "Read", "Write", "Edit", "Grep", "Glob", "WebSearch", "WebFetch"],
+    "deny": ["Read(**/*.kdbx)", "Read(//sdcard/**/*.kdbx)", "Read(//storage/**/*.kdbx)", "Edit(**/*.kdbx)", "Write(**/*.kdbx)"]
   },
   "cleanupPeriodDays": 3650
 }

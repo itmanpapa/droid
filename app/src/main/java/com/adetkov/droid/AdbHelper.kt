@@ -184,6 +184,8 @@ class AdbHelper(private val app: Context) {
     private fun launchCommand(token: String, nonce: String, proof: File?) =
         (proof?.let { "echo $nonce > '${it.path}' 2>/dev/null; " } ?: "") +
             "am broadcast -n ${app.packageName}/${HelperProof::class.java.name} --es nonce $nonce >/dev/null 2>&1; " +
+            // Never as root: on LineageOS, "Rooted debugging" can make adbd root, and the agent would get root with it
+            "[ \"\$(id -u)\" = 2000 ] || { echo \"error=adbd runs as uid \$(id -u), not the shell user: turn off Rooted debugging in Developer options\"; exit 1; }; " +
             "$grantCommand 2>/dev/null; " +
             "settings put global adb_allowed_connection_time 0; " +
             "[ \"\$(settings get global ${Settings.Global.ADB_ENABLED})\" = 1 ] || { settings put global ${Settings.Global.ADB_ENABLED} 1; sleep 2; }; " +

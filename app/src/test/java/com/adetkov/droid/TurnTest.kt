@@ -50,5 +50,15 @@ class TurnTest {
         assertTrue(readsFinished("Make new schedule for tomorrow meeting", stop = false))
         assertFalse(readsFinished("Remind me to", stop = false))
         assertFalse(readsFinished("Text Mama that um", stop = false))
+        // Russian and German (Parakeet TDT 0.6B v3)
+        assertTrue(readsFinished("Поставь будильник на семь."))
+        assertTrue(readsFinished("Напиши Ирине, что я опоздаю."))
+        assertFalse(readsFinished("Напиши Ирине, что я буду и."))
+        assertFalse(readsFinished("Позвони в."))
+        assertTrue(readsFinished("Stell den Wecker auf sieben."))
+        assertFalse(readsFinished("Schreib Irina, dass ich und."))
+        assertTrue(foreignLocale("Готово! Будильник на семь.")?.language == "ru")
+        assertTrue(foreignLocale("Fertig, der Wecker ist gestellt.")?.language == "de")
+        assertTrue(foreignLocale("Done! Your alarm is set for 7.") == null)
     }
 }

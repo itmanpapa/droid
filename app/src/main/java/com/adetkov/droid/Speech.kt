@@ -154,7 +154,7 @@ class Speech(val dir: File) {
 
     companion object {
         /** The speech-to-text model: sherpa-onnx's name for it, its archive's and the marker's. */
-        const val ASR = "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"
+        const val ASR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"  // multilingual (25 European languages: ru, de, en, ...)
         /** Names the model in `parakeet/`: [ASR], or none for Parakeet TDT 0.6B v2 (same files, other weights). */
         const val MARKER = "parakeet/model.txt"
         /** Pipecat's Smart Turn v3.2 (int8), pinned to a revision of its Hugging Face repo and checked against its SHA-256. */

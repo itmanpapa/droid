@@ -45,18 +45,23 @@ internal fun readsFinished(text: String, stop: Boolean = true): Boolean {
     if (t.endsWith("...") || t.endsWith("…")) return false  // trailing off
     val end = t.lastOrNull() ?: return false
     if (stop && end !in ".?!") return false
-    val last = Regex("[\\w'%$]+").findAll(t.lowercase()).lastOrNull()?.value ?: return false
+    val last = Regex("[\\p{L}\\p{N}_'%$]+").findAll(t.lowercase()).lastOrNull()?.value ?: return false
     return end == '?' || last !in TRAILING
 }
 
-/** Words after which an English speaker is almost never done (from the turn evaluation, see docs/how-it-works.md). */
+/** Words after which a speaker (English, Russian, German) is almost never done (from the turn evaluation, see docs/how-it-works.md). */
 private val TRAILING = """and but so or because cause nor then if when while although though unless until since whereas
 um uh er erm ah eh hmm mm uhm like well also plus
 the a an my your his her its our their some any each every
 to of in on at for with from by about into onto over under between through than as via
 is are was were am be been being have has had do does did will would can could should shall may might must
 i we you he she they it's i'm i'd i'll we're you're there's what's which who whom whose
-just very""".split(Regex("\\s+")).toSet()
+just very
+и а но или либо потому чтобы если когда пока хотя чем ну э эм ээ ммм типа короче значит
+в во на с со к ко по о об от до из за для при без под над про через между мой моя моё мои твой наш ваш который которая которое которые
+und aber oder denn weil dass wenn als ob obwohl damit sondern also äh ähm hm naja
+der die den dem des ein eine einen einem einer mein meine dein sein unser euer
+von bei für im am über unter zwischen durch gegen ohne""".split(Regex("\\s+")).toSet()
 
 private const val N_FFT = 400
 private const val HOP = 160
