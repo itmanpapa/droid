@@ -18,7 +18,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.json.JSONObject
 import java.io.File
@@ -237,12 +239,15 @@ class Setup(private val app: DroidApp) {
         val src = unpackAssets()
         File(src, "resolv.conf").apply { writeText(resolvConf(networkDns(app), readText())) }
         try {
-            val r = run("sh ${src.path}/install.sh ${src.path} ${app.packageName} '${app.applicationInfo.sourceDir}' ${tarball?.path.orEmpty()}", onLine = { line ->
+            val srcPath = push(src)
+            val tarPath = tarball?.let { push(it) }.orEmpty()
+            val r = run("sh $srcPath/install.sh $srcPath ${app.packageName} '${app.applicationInfo.sourceDir}' $tarPath", onLine = { line ->
                 if (line.startsWith("step: ")) busy(line.removePrefix("step: "))
             })
             if (r.code != 0) throw installFailed("Setup failed (exit ${r.code}).", r.code, r.out)
         } finally {
             tarball?.delete()
+            unstage()
         }
         prefs.edit { remove("removed") }
         check()
@@ -340,7 +345,11 @@ class Setup(private val app: DroidApp) {
     /** Puts this app's bin/[name] from [src] into the Linux, by rename as install.sh does, for a step that needs it before the next Update. */
     private fun putBin(src: File, name: String) {
         val bin = "${host.rootfs}/usr/local/bin/$name"
-        val r = run("cp ${src.path}/bin/$name $bin.new && chmod 755 $bin.new && mv $bin.new $bin")
+        val r = try {
+            run("cp ${push(src)}/bin/$name $bin.new && chmod 755 $bin.new && mv $bin.new $bin")
+        } finally {
+            unstage()
+        }
         if (r.code != 0) throw IOException("Could not update $name (exit ${r.code}).\n\n${r.out.takeLast(1500)}")
     }
 
@@ -726,7 +735,49 @@ class Setup(private val app: DroidApp) {
      * Where the app leaves files for the host to read: its private storage for root, its folder in shared storage for
      * the shell user (who may read Android/data, while other apps may not).
      */
-    private fun scratch(): File = (if (host == RootHost) app.cacheDir else app.externalCacheDir ?: throw IOException("No shared storage")).apply { mkdirs() }
+    private fun scratch(): File = (if (host == RootHost) app.cacheDir else app.externalCacheDir ?: File(app.cacheDir, "stage")).apply { mkdirs() }
+
+    /**
+     * Whether the shell user can't read [scratch]: Droid's folder in shared storage is missing or hidden from it (as
+     * susfs's "Emulate Vold app data" does on rooted phones), so its files go to the host through the helper instead.
+     */
+    private fun staged(): Boolean = host != RootHost && app.externalCacheDir == null
+
+    /** Where the host reads [local] (a file or folder in [scratch]): there, or a copy sent through the helper. */
+    private fun push(local: File): String {
+        if (!staged()) return local.path
+        val dest = "$STAGE/${local.name}"
+        val p = host.exec("rm -rf '$dest' && mkdir -p '$STAGE' && tar -xf - -C '$STAGE'")
+        val out = StringBuffer()
+        val reader = thread(isDaemon = true, name = "stage-output") {
+            try { p.inputStream.bufferedReader().forEachLine { out.appendLine(it) } } catch (_: IOException) {}
+        }
+        try {
+            TarArchiveOutputStream(p.outputStream.buffered(1 shl 16)).use { tar ->
+                tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                tar.setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
+                local.walkTopDown().forEach { f ->
+                    val name = f.relativeTo(local.parentFile!!).invariantSeparatorsPath + if (f.isDirectory) "/" else ""
+                    val e = TarArchiveEntry(f, name).apply { mode = if (f.isDirectory || f.canExecute()) 0x1ed else 0x1a4 }
+                    tar.putArchiveEntry(e)
+                    if (f.isFile) f.inputStream().use { it.copyTo(tar) }
+                    tar.closeArchiveEntry()
+                }
+            }
+        } catch (e: IOException) {
+            p.destroy()
+            throw IOException("Could not copy ${local.name} to Droid's Linux: ${e.message}")
+        }
+        val code = p.waitFor()
+        reader.join(5_000)
+        if (code != 0) throw IOException("Could not copy ${local.name} to Droid's Linux (exit $code).\n\n${out.takeLast(1500)}")
+        return dest
+    }
+
+    /** Removes what [push] copied. */
+    private fun unstage() {
+        if (staged()) run("rm -rf '$STAGE'")
+    }
 
     /** The newest Alpine minirootfs for this CPU, checked against the release index's SHA-256. */
     private fun downloadAlpine(to: File) {
@@ -791,6 +842,9 @@ class Setup(private val app: DroidApp) {
         return dir
     }
 }
+
+/** Where [Setup] copies files for the host when the shell user can't read Droid's folder in shared storage. */
+private const val STAGE = "$SHELL_BASE/stage"
 
 /** Unpacks a release archive's single top-level directory as [to], skipping anything that would land outside it. */
 internal fun untarBz2(input: InputStream, to: File) {
