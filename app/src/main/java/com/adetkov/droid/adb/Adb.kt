@@ -6,7 +6,10 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -30,13 +33,39 @@ object Adb {
     private const val OUTPUT_TIMEOUT_MS = 60_000
 
     /**
+     * A connection to this phone's own adbd on [port]: 127.0.0.1 first, then the phone's own addresses (Wi-Fi first,
+     * IPv4 first). Some builds (LineageOS) have adbd's Wireless debugging listen on the Wi-Fi address only, so
+     * localhost refuses. Throws the last [java.net.ConnectException] if nothing answers.
+     */
+    private fun open(port: Int): Socket {
+        val own = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .filter { runCatching { it.isUp && !it.isLoopback }.getOrDefault(false) }
+            .sortedBy { if (it.name.startsWith("wlan")) 0 else 1 }
+            .flatMap { i -> i.inetAddresses.toList().filter { !it.isLinkLocalAddress }.sortedBy { if (it is Inet4Address) 0 else 1 } }
+        var last: IOException? = null
+        for (host in listOf(InetAddress.getLoopbackAddress()) + own) {
+            val s = Socket()
+            try {
+                s.connect(InetSocketAddress(host, port), TIMEOUT_MS)
+                s.soTimeout = TIMEOUT_MS
+                s.tcpNoDelay = true
+                return s
+            } catch (e: IOException) {
+                s.close()
+                last = e
+            }
+        }
+        throw last ?: java.net.ConnectException("No address to reach adbd on port $port")
+    }
+
+    /**
      * Pairs [key] with the adbd pairing server on 127.0.0.1:[port] using the [code] Settings shows. Returns the
      * fingerprint of the server's certificate, for [shell] to recognise this adbd by. Throws on a wrong code.
      */
     fun pair(key: AdbKey, port: Int, code: String): String {
-        val raw = Socket().apply { connect(InetSocketAddress("127.0.0.1", port), TIMEOUT_MS); soTimeout = TIMEOUT_MS; tcpNoDelay = true }
+        val raw = open(port)
         raw.use {
-            val tls = key.sslContext().socketFactory.createSocket(raw, "127.0.0.1", port, true) as SSLSocket
+            val tls = key.sslContext().socketFactory.createSocket(raw, raw.inetAddress.hostAddress, port, true) as SSLSocket
             tls.startHandshake()
             val server = tls.session.peerCertificates.first() as X509Certificate
             // The exported key ties the PAKE to this TLS session, so nothing can sit in the middle.
@@ -68,14 +97,14 @@ object Adb {
      * output, stdout and stderr together. [serverFingerprint], if given, must match the server's certificate.
      */
     fun shell(key: AdbKey, port: Int, command: String, serverFingerprint: String?): Shell {
-        val raw = Socket().apply { connect(InetSocketAddress("127.0.0.1", port), TIMEOUT_MS); soTimeout = TIMEOUT_MS; tcpNoDelay = true }
+        val raw = open(port)
         raw.use {
             send(raw.outputStream, CNXN, VERSION, MAX_PAYLOAD, "host::\u0000".toByteArray())
             val first = read(DataInputStream(raw.inputStream))
             if (first.command != STLS) throw IOException("This port doesn't speak Wireless debugging's TLS (got ${name(first.command)})")
             send(raw.outputStream, STLS, STLS_VERSION, 0, ByteArray(0))
             val pin = serverFingerprint?.let { fp -> { cert: X509Certificate -> AdbKey.fingerprint(cert) == fp } }
-            val tls = key.sslContext(pin).socketFactory.createSocket(raw, "127.0.0.1", port, true) as SSLSocket
+            val tls = key.sslContext(pin).socketFactory.createSocket(raw, raw.inetAddress.hostAddress, port, true) as SSLSocket
             try {
                 tls.startHandshake()
             } catch (e: IOException) {
